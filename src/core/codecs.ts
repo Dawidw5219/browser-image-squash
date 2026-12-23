@@ -1,6 +1,6 @@
 /**
- * Main-thread codec layer: lazy-loads the jSquash WASM bundle (the worker keeps
- * its own per-codec loaders) and encodes a sized bitmap to a raster `Blob`. The
+ * Main-thread codec layer: lazy-loads the embedded jSquash codecs (workers get
+ * theirs from the pool) and encodes a sized bitmap to a raster `Blob`. The
  * thread-agnostic encode steps it builds on live in `raster-ops.ts`.
  */
 import type {
@@ -10,30 +10,14 @@ import type {
 	RasterFormat,
 } from "../types/squash";
 import { encodePngBuffer } from "./raster-ops";
-
-let cached: Codecs | null = null;
+import { ALL_WASM, loadWasm } from "./wasm";
 
 export async function defaultCodecs(log?: LogFn): Promise<Codecs> {
-	if (cached) return cached;
 	log?.("Loading WASM codecs...");
-	const [jpegMod, pngMod, oxipngMod, avifMod, resizeMod] = await Promise.all([
-		import("@jsquash/jpeg"),
-		import("@jsquash/png"),
-		import("@jsquash/oxipng"),
-		import("@jsquash/avif"),
-		import("@jsquash/resize"),
-	]);
-	cached = {
-		jpegEncode: jpegMod.encode,
-		jpegDecode: jpegMod.decode,
-		pngDecode: pngMod.decode,
-		pngEncode: pngMod.encode,
-		oxipngOptimize: oxipngMod.optimise,
-		avifEncode: avifMod.encode,
-		resize: resizeMod.default,
-	};
+	const [jsquash, modules] = await Promise.all([import("./jsquash"), loadWasm(ALL_WASM)]);
+	await jsquash.initCodecs(modules);
 	log?.("Codecs loaded: MozJPEG, libpng, OxiPNG, AVIF, Resize");
-	return cached;
+	return jsquash.codecs;
 }
 
 export async function encodeRaster(

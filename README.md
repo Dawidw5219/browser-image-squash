@@ -6,7 +6,7 @@
 npm install browser-image-squash
 ```
 
-The jSquash WASM codecs (MozJPEG, libpng, OxiPNG, AVIF, Resize) are direct dependencies — they install automatically. `react` is an **optional** peer dependency, needed only for the `<ResponsiveImage>` component; the core works with no framework at all.
+The jSquash WASM codecs (MozJPEG, libpng, OxiPNG, AVIF, Resize) are built in, so the package has no dependencies. `react` is an **optional** peer dependency, needed only for the `<ResponsiveImage>` component; the core works with no framework at all.
 
 ---
 
@@ -78,18 +78,12 @@ Quality defaults to **80** for raster and **`max(40, quality−25)`** for AVIF; 
 - Rendering without React is trivial — `OptimizedImage` is plain JSON, build a `<picture>` from it in any framework (example below).
 - **Next.js?** Works fine — just call it client-side (`"use client"`), since it needs browser APIs. It is *not* a Next-only library.
 
-### The one real requirement: a bundler that understands worker URLs
+### Any bundler, zero configuration
 
-Encoding runs in a Web Worker pool. The worker is referenced the standard way:
+The worker and the WASM codecs are embedded in the package as plain JavaScript, so there are no worker or `.wasm` URLs to resolve, no files to copy and no plugins to add. Bun, Vite and Parcel are tested; any bundler that handles dynamic `import()` works the same way.
 
-```ts
-new Worker(new URL("./worker.ts", import.meta.url), { type: "module" })
-```
-
-This resolves correctly in **Vite, webpack 5, Parcel, Rspack, Rollup** (with the worker plugin). The published package ships `worker.ts` next to the bundle for bundlers (like Parcel) that resolve the literal path.
-
-- **No bundler / a bundler that can't follow the worker URL?** It still works — `squash()` detects the missing/failing worker environment (a capability probe + a try/catch) and **falls back to encoding on the main thread** via lazily-loaded WASM codecs. Slower and it blocks the UI thread, but functionally identical output.
-- Because the shipped worker entry is `.ts`, a few exotic setups may need their worker loader to accept TypeScript. Vite/webpack-5/Parcel handle it out of the box.
+- **Strict CSP?** Allow `worker-src blob:` and `script-src 'wasm-unsafe-eval'`. If workers are blocked, `squash()` **falls back to encoding on the main thread**: slower and it blocks the UI thread, but the output is identical.
+- **Code splitting** keeps the codecs out of your main bundle. Without it (one output file) everything still works, but that file grows by ~2 MB.
 
 ---
 
@@ -100,7 +94,7 @@ Adding this package barely touches your initial bundle. The WASM codecs — the 
 | Stage | What loads | Weight |
 | ----- | ---------- | ------ |
 | `import { squash }` | core JS only (pipeline, config, guards) | **~9 KB** min+gzip, **zero WASM** |
-| first `squash(file)` | the worker bundle (still no WASM) | ~40 KB, once |
+| first `squash(file)` | the worker script (still no WASM) | ~18 KB gzip, once |
 | …mid-encode | only the WASM codecs that input requires | lazy, cached (see below) |
 
 **Nothing heavy loads on import.** A bare `import` pulls ~9 KB of JS. `initializeSquash()` only sets config — it fetches nothing. No worker spins up and no `.wasm` is requested until the first `squash(file)` call. After that first run, every codec is cached for the rest of the session.
@@ -110,7 +104,7 @@ Per input, only what's needed is fetched:
 - **JPEG source (opaque)** → MozJPEG (decode + encode) + Resize + AVIF encoder. libpng/OxiPNG never load.
 - **PNG source (alpha)** → libpng (decode) + OxiPNG + Resize + AVIF encoder. MozJPEG never loads.
 
-The **AVIF encoder dominates: ~3.5 MB raw / ~1.1 MB gzip.** That's the real, unavoidable price of encoding AVIF in a browser — it's the full libavif encoder compiled to WASM; there is no small build of it. It loads once, lazily, on the first encode and stays cached. Everything else (Resize, MozJPEG, libpng, OxiPNG) is ~8–100 KB gzip each. Because AVIF is always-on, that ~1.1 MB is the floor of a first real run — paid in the background while encoding, off the main thread, not at page load.
+The **AVIF encoder dominates: ~3.5 MB raw, ~1.5 MB as embedded.** Codecs are stored compressed, so this holds even when your server does not gzip. That's the real, unavoidable price of encoding AVIF in a browser — it's the full libavif encoder compiled to WASM; there is no small build of it. It loads once, lazily, on the first encode and stays cached. Everything else (Resize, MozJPEG, libpng, OxiPNG) is ~8–100 KB gzip each. Because AVIF is always-on, that ~1.5 MB is the floor of a first real run — paid in the background while encoding, off the main thread, not at page load.
 
 ### Optional: `preloadSquash()` so the first run feels instant
 
@@ -119,12 +113,12 @@ By default nothing preloads, so a page that merely *imports* the library stays l
 ```ts
 import { preloadSquash } from "browser-image-squash";
 
-// On mount of your upload UI — spins the worker pool and fetches every WASM
+// On mount of your upload UI — starts the worker pool and loads every WASM
 // codec into cache now, so the first real squash() is fully hot.
 preloadSquash();
 ```
 
-One call, fire-and-forget (it returns a `Promise<void>` if you want to await readiness). It primes the worker pool and **all** codecs — we don't try to guess which formats you'll feed it. If workers aren't available it warms the main-thread codecs instead, matching `squash()`'s own fallback. Purely optional; skip it and everything self-loads on first use.
+One call, fire-and-forget (it returns a `Promise<void>` if you want to await readiness). It starts the worker pool and loads **all** codecs — we don't try to guess which formats you'll feed it. If workers aren't available it warms the main-thread codecs instead, matching `squash()`'s own fallback. Purely optional; skip it and everything self-loads on first use.
 
 ---
 
@@ -412,22 +406,19 @@ but its output is discarded.
 
 - **All pixel work runs off the main thread.** A single worker "prep" pass decodes, applies EXIF rotation, analyzes alpha, and downscales to every size; the four sized bitmaps are *transferred* back (zero-copy), so the UI thread never scans or rotates full-resolution pixels.
 - **Encodes fan out across the pool.** The 8 encodes (4 sizes × raster/avif) each receive an already-sized bitmap, so the source is resized once per size — not re-resized per encode — and only the small variants are cloned to workers, not the full-res source 8×.
-- The shared pool sizes to `clamp(navigator.hardwareConcurrency, 2, 8)`; each worker lazy-loads only the WASM codecs it touches. First `squash()` pays a one-time WASM load (~1–2s); later calls reuse cached modules.
+- The shared pool sizes to `clamp(navigator.hardwareConcurrency, 2, 8)`; each codec is loaded and compiled once, then shared with the workers that need it. First `squash()` pays a one-time WASM load (~1–2s); later calls reuse cached modules.
 - AVIF is the slowest leg. `avifSpeed` (default **6**, libavif's own default) trades file size against encode time at the *same* visual quality (quality is set by `quality`, not speed): lower → smaller files, slower; higher → faster, slightly larger.
 
-### Two levels of parallelism
+### Parallelism
 
-1. **Across CPU cores, always on — no setup.** The variant encodes run in parallel across a Web Worker pool sized to `navigator.hardwareConcurrency`. On an 8-core machine the 8 encodes already use all 8 cores. This needs **nothing** — no headers, no config.
-2. **Within a single encode — optional.** jSquash also ships *multi-threaded* AVIF/OxiPNG encoders that split one encode across cores. The browser only grants the required `SharedArrayBuffer` to **cross-origin isolated** pages, so this engages **only** if your server sends `Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`). When absent, it transparently falls back to single-threaded — nothing breaks. jSquash auto-selects.
-
-**You almost never need level 2.** Because `org` is capped at 1920px by default, there's no giant full-res AVIF to accelerate — level 1 already covers it. Reach for the isolation headers only if you raise `sizes.org` to large originals *and* you control the server. Otherwise leave them alone; this stays plug-and-play.
+The variant encodes run in parallel across a Web Worker pool sized to `navigator.hardwareConcurrency`. On an 8-core machine the 8 encodes already use all 8 cores. This needs **nothing**: no headers, no config. The single-threaded jSquash codecs are used, so cross-origin isolation headers change nothing.
 
 ---
 
 ## Demo
 
 ```bash
-npm run demo
+bun run demo
 ```
 
 A Vite playground: drop an image, tweak `quality` and per-variant `maxEdge`, and inspect every variant's byte size, dimensions, and a before/after compare slider.
@@ -439,3 +430,5 @@ Found a bug or have a feature idea? [Open an issue on GitHub](https://github.com
 ## License
 
 MIT
+
+Bundled codecs keep their own licenses: see [THIRD-PARTY-LICENSES.md](./THIRD-PARTY-LICENSES.md).

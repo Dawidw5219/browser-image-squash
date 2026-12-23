@@ -1,8 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { embedAssets } from "../embed-assets.ts";
 
 export default defineConfig({
-	plugins: [react()],
+	plugins: [react(), embedAssets()],
 	server: {
 		allowedHosts: [".trycloudflare.com"],
 	},

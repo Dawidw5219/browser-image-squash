@@ -5,3 +5,6 @@ dist/
 *.md
 !README.md
 *.tsbuildinfo
+!THIRD-PARTY-LICENSES.md
+.DS_Store
+.sophia/

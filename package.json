@@ -1,6 +1,6 @@
 {
   "name": "browser-image-squash",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Client-side image compression & resizing in the browser — responsive AVIF + JPEG/PNG variants, off the main thread via a Web Worker pool, EXIF stripped. WASM codecs (jSquash), framework-agnostic, React optional.",
   "private": false,
   "license": "MIT",
@@ -40,15 +40,13 @@
   },
   "files": [
     "dist",
-    "src"
+    "THIRD-PARTY-LICENSES.md"
   ],
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
-  "source": "./src/index.ts",
   "types": "./dist/index.d.mts",
   "exports": {
     ".": {
-      "source": "./src/index.ts",
       "import": {
         "types": "./dist/index.d.mts",
         "default": "./dist/index.mjs"
@@ -61,25 +59,25 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "npm run typecheck && npm run test && tsdown && vite build example --base /browser-image-squash/",
+    "build": "bun run typecheck && bun run test && tsdown && vite build example --base /browser-image-squash/",
     "test": "vitest run --passWithNoTests",
     "demo": "vite example",
-    "deploy": "npm run build && ghdeploy --npm --pages example/dist"
-  },
-  "dependencies": {
-    "@jsquash/avif": "^2.1.1",
-    "@jsquash/jpeg": "^1.6.0",
-    "@jsquash/oxipng": "^2.3.0",
-    "@jsquash/png": "^3.1.1",
-    "@jsquash/resize": "^2.1.1"
+    "deploy": "bun run build && ghdeploy --npm --pages example/dist"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0"
   },
   "peerDependenciesMeta": {
-    "react": { "optional": true }
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@jsquash/avif": "^2.1.1",
+    "@jsquash/jpeg": "^1.6.0",
+    "@jsquash/oxipng": "^2.3.0",
+    "@jsquash/png": "^3.1.1",
+    "@jsquash/resize": "^2.1.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
@@ -87,9 +85,11 @@
     "publint": "^0.3.18",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
+    "rolldown": "1.0.0-rc.17",
     "tsdown": "^0.21.7",
     "typescript": "^5.9.3",
     "vite": "^8.0.5",
     "vitest": "^4.1.2"
-  }
+  },
+  "packageManager": "bun@1.4.4"
 }

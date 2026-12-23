@@ -6,6 +6,7 @@ import {
 } from "./image-ops";
 import { estimateJpegQuality } from "./jpeg-quality";
 import { resizeToMaxEdge } from "./raster-ops";
+import { ALL_WASM, loadWasm } from "./wasm";
 import { ImageDecodeError, validateInput } from "./validation";
 import {
 	ORG_AVIF_QUALITY,
@@ -401,7 +402,7 @@ export async function squash(
 
 	if (isWorkerEnvAvailable()) {
 		try {
-			const pool = options.pool ?? getDefaultPool();
+			const pool = options.pool ?? (await getDefaultPool());
 			const r = await runWorkers(buffer, mimeType, pool, log, signal);
 			return applyOrgRasterFallback(r, buffer, mimeType, log);
 		} catch (err) {
@@ -420,13 +421,13 @@ export async function squash(
 /**
  * Eagerly load every WASM codec before the first `squash()`, so the first real
  * run is instant instead of paying the one-time codec download mid-encode.
- * Primes the worker pool when workers are available, otherwise the main-thread
+ * Starts the worker pool when workers are available, otherwise the main-thread
  * codecs. Purely optional — `squash()` self-loads on demand if you skip this.
  */
 export async function preload(): Promise<void> {
 	if (isWorkerEnvAvailable()) {
 		try {
-			await getDefaultPool().preload();
+			await Promise.all([getDefaultPool(), loadWasm(ALL_WASM)]);
 			return;
 		} catch {
 			// Worker environment unusable — fall back to main-thread codecs.

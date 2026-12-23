@@ -6,6 +6,7 @@ import {
 	applyOrientation,
 	type ExifOrientation,
 } from "./image-ops";
+import { codecs, initCodecs, type WasmModules } from "./jsquash";
 import { encodePngBuffer, resizeToMaxEdge } from "./raster-ops";
 
 export type WorkerEncodeFormat = "png" | "jpeg" | "avif";
@@ -36,16 +37,11 @@ export interface WorkerEncodeRequest {
 	avifSpeed?: number;
 }
 
-/** Preload every codec into this worker's cache; processes no input. */
-export interface WorkerPreloadRequest {
-	type: "preload";
-	id: number;
-}
-
-export type WorkerRequest =
+/** Every request carries the compiled codecs it needs, so the worker never fetches anything. */
+export type WorkerRequest = { wasm: WasmModules } & (
 	| WorkerPrepRequest
 	| WorkerEncodeRequest
-	| WorkerPreloadRequest;
+);
 
 export type WorkerPrepResponse =
 	| {
@@ -74,35 +70,11 @@ export type WorkerEncodeResponse =
 	  }
 	| { type: "encode"; id: number; ok: false; error: string };
 
-export type WorkerPreloadResponse =
-	| { type: "preload"; id: number; ok: true }
-	| { type: "preload"; id: number; ok: false; error: string };
-
-export type WorkerResponse =
-	| WorkerPrepResponse
-	| WorkerEncodeResponse
-	| WorkerPreloadResponse;
-
-function lazy<T>(load: () => Promise<T>): () => Promise<T> {
-	let cached: Promise<T> | null = null;
-	return () => (cached ??= load());
-}
-
-const loadJpeg = lazy(() => import("@jsquash/jpeg"));
-const loadPng = lazy(() => import("@jsquash/png"));
-const loadOxipng = lazy(() => import("@jsquash/oxipng"));
-const loadAvif = lazy(() => import("@jsquash/avif"));
-const loadResize = lazy(() => import("@jsquash/resize"));
+export type WorkerResponse = WorkerPrepResponse | WorkerEncodeResponse;
 
 async function decodeBuffer(buffer: ArrayBuffer, mimeType: string): Promise<ImageData> {
-	if (mimeType === "image/png") {
-		const { decode } = await loadPng();
-		return decode(buffer);
-	}
-	if (mimeType === "image/jpeg") {
-		const { decode } = await loadJpeg();
-		return decode(buffer);
-	}
+	if (mimeType === "image/png") return codecs.pngDecode(buffer);
+	if (mimeType === "image/jpeg") return codecs.jpegDecode(buffer);
 	// WebP / GIF / BMP / (Safari-only) HEIC go through the browser decoder.
 	const blob = new Blob([buffer], { type: mimeType || "application/octet-stream" });
 	let bmp: ImageBitmap;
@@ -129,18 +101,14 @@ async function encodeOne(
 	avifSpeed?: number,
 ): Promise<{ buffer: ArrayBuffer; mimeType: WorkerMime }> {
 	if (format === "avif") {
-		const { encode } = await loadAvif();
-		const buf = await encode(data, { quality, speed: avifSpeed });
+		const buf = await codecs.avifEncode(data, { quality, speed: avifSpeed });
 		return { buffer: buf, mimeType: "image/avif" };
 	}
 	if (format === "jpeg") {
-		const { encode } = await loadJpeg();
-		const buf = await encode(data, { quality });
+		const buf = await codecs.jpegEncode(data, { quality });
 		return { buffer: buf, mimeType: "image/jpeg" };
 	}
-	const { encode: pngEncode } = await loadPng();
-	const { optimise } = await loadOxipng();
-	const optimized = await encodePngBuffer(pngEncode, optimise, data, quality);
+	const optimized = await encodePngBuffer(codecs.pngEncode, codecs.oxipngOptimize, data, quality);
 	return { buffer: optimized, mimeType: "image/png" };
 }
 
@@ -167,7 +135,7 @@ async function handlePrep(req: WorkerPrepRequest): Promise<void> {
 		let fullClaimed = false;
 		for (const { key, maxEdge } of order) {
 			const r = await resizeToMaxEdge(
-				async () => (await loadResize()).default,
+				async () => codecs.resize,
 				source,
 				maxEdge,
 			);
@@ -243,30 +211,22 @@ async function handleEncode(req: WorkerEncodeRequest): Promise<void> {
 	}
 }
 
-async function handlePreload(req: WorkerPreloadRequest): Promise<void> {
+async function handle(req: WorkerRequest): Promise<void> {
 	try {
-		await Promise.all([
-			loadJpeg(),
-			loadPng(),
-			loadOxipng(),
-			loadAvif(),
-			loadResize(),
-		]);
-		const resp: WorkerPreloadResponse = { type: "preload", id: req.id, ok: true };
-		scope.postMessage(resp);
+		await initCodecs(req.wasm);
 	} catch (err) {
-		const resp: WorkerPreloadResponse = {
-			type: "preload",
+		scope.postMessage({
+			type: req.type,
 			id: req.id,
 			ok: false,
 			error: err instanceof Error ? err.message : String(err),
-		};
-		scope.postMessage(resp);
+		} satisfies WorkerResponse);
+		return;
 	}
+	if (req.type === "prep") await handlePrep(req);
+	else await handleEncode(req);
 }
 
 scope.addEventListener("message", (e: MessageEvent<WorkerRequest>) => {
-	if (e.data.type === "prep") void handlePrep(e.data);
-	else if (e.data.type === "encode") void handleEncode(e.data);
-	else void handlePreload(e.data);
+	void handle(e.data);
 });

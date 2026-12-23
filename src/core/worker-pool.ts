@@ -1,5 +1,7 @@
 import type { AlphaAnalysis } from "../types/squash";
 import type { ExifOrientation } from "./image-ops";
+import type { WasmName } from "./jsquash";
+import { loadWasm } from "./wasm";
 import type {
 	WorkerEncodeFormat,
 	WorkerEncodeRequest,
@@ -7,7 +9,6 @@ import type {
 	WorkerPrepRequest,
 	WorkerRequest,
 	WorkerResponse,
-	WorkerPreloadRequest,
 } from "./worker";
 
 export interface PrepJob {
@@ -53,13 +54,18 @@ type PendingJob =
 			req: Omit<WorkerEncodeRequest, "id">;
 			resolve: (r: EncodeResult) => void;
 			reject: (e: Error) => void;
-	  }
-	| {
-			kind: "preload";
-			req: Omit<WorkerPreloadRequest, "id">;
-			resolve: () => void;
-			reject: (e: Error) => void;
 	  };
+
+/** The codecs a job needs; anything else stays undownloaded. */
+function requiredWasm({ req }: PendingJob): readonly WasmName[] {
+	if (req.type === "prep") {
+		if (req.mimeType === "image/png") return ["png", "resize"];
+		if (req.mimeType === "image/jpeg") return ["jpegDecode", "resize"];
+		return ["resize"];
+	}
+	if (req.format === "avif") return ["avifEncode"];
+	return req.format === "jpeg" ? ["jpegEncode"] : ["png", "oxipng"];
+}
 
 export class SquashWorkerPool {
 	private workers: Worker[] = [];
@@ -68,12 +74,11 @@ export class SquashWorkerPool {
 	private inflight = new Map<number, { worker: Worker; pending: PendingJob }>();
 	private nextId = 0;
 
-	constructor(size: number) {
+	/** `workerUrl` points at the embedded worker script; see `getDefaultPool`. */
+	constructor(size: number, workerUrl: string) {
 		const count = Math.max(1, Math.min(size, 16));
 		for (let i = 0; i < count; i++) {
-			const w = new Worker(new URL("./worker.ts", import.meta.url), {
-				type: "module",
-			});
+			const w = new Worker(workerUrl);
 			w.addEventListener("message", (e: MessageEvent<WorkerResponse>) => {
 				this.handle(w, e.data);
 			});
@@ -111,24 +116,6 @@ export class SquashWorkerPool {
 		});
 	}
 
-	/**
-	 * Broadcast a preload to every worker so each one's codec cache is primed.
-	 * Resolves once all workers report ready. Optional — pools self-load on use.
-	 */
-	preload(): Promise<void> {
-		const all = this.workers.map((w) => {
-			const { promise, resolve, reject } = Promise.withResolvers<void>();
-			this.dispatch(w, {
-				kind: "preload",
-				req: { type: "preload" },
-				resolve,
-				reject,
-			});
-			return promise;
-		});
-		return Promise.all(all).then(() => undefined);
-	}
-
 	terminate(): void {
 		for (const w of this.workers) w.terminate();
 		this.workers = [];
@@ -146,7 +133,11 @@ export class SquashWorkerPool {
 	private dispatch(w: Worker, p: PendingJob): void {
 		const id = this.nextId++;
 		this.inflight.set(id, { worker: w, pending: p });
-		w.postMessage({ ...p.req, id } as WorkerRequest);
+		loadWasm(requiredWasm(p)).then(
+			(wasm) => w.postMessage({ ...p.req, id, wasm } as WorkerRequest),
+			(err: unknown) =>
+				this.handle(w, { type: p.kind, id, ok: false, error: String(err) }),
+		);
 	}
 
 	private handle(w: Worker, res: WorkerResponse): void {
@@ -173,14 +164,9 @@ export class SquashWorkerPool {
 				height: res.height,
 				mimeType: res.mimeType,
 			});
-	} else if (res.type === "preload" && pending.kind === "preload") {
-		pending.resolve();
-	} else {
+		} else {
 			pending.reject(new Error(`Pool: response type mismatch (${res.type})`));
 		}
-	// A preload is broadcast straight to each worker without taking an idle
-	// slot, so it must not drive the idle/queue reclamation below.
-	if (pending.kind === "preload") return;
 		const next = this.queue.shift();
 		if (next) this.dispatch(w, next);
 		else this.idle.push(w);
@@ -194,16 +180,23 @@ export class SquashWorkerPool {
 	}
 }
 
-let defaultPool: SquashWorkerPool | null = null;
+let defaultPool: Promise<SquashWorkerPool> | null = null;
 
-export function getDefaultPool(): SquashWorkerPool {
-	if (defaultPool) return defaultPool;
+async function createDefaultPool(): Promise<SquashWorkerPool> {
+	const { default: source } = await import("embedded-worker");
 	const hwc =
 		typeof navigator !== "undefined" && navigator.hardwareConcurrency
 			? navigator.hardwareConcurrency
 			: 4;
-	const size = Math.max(2, Math.min(hwc, 8));
-	defaultPool = new SquashWorkerPool(size);
+	const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+	return new SquashWorkerPool(Math.max(2, Math.min(hwc, 8)), url);
+}
+
+export function getDefaultPool(): Promise<SquashWorkerPool> {
+	defaultPool ??= createDefaultPool().catch((err: unknown) => {
+		defaultPool = null;
+		throw err;
+	});
 	return defaultPool;
 }
 
