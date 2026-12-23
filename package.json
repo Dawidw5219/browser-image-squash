@@ -1,6 +1,6 @@
 {
   "name": "browser-image-squash",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Client-side image compression & resizing in the browser — responsive AVIF + JPEG/PNG variants, off the main thread via a Web Worker pool, EXIF stripped. WASM codecs (jSquash), framework-agnostic, React optional.",
   "private": false,
   "license": "MIT",
